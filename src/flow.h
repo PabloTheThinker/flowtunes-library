@@ -35,6 +35,10 @@ class Flow : public QObject {
     // sings in, kept in the MP3's ID3 tag, where a tune of the user's own
     // has its name too.
     Q_PROPERTY(QString title READ title NOTIFY changed)
+    // Words of the tune playing, saved in its MP3, empty when it has none.
+    Q_PROPERTY(QString songLyrics READ songLyrics NOTIFY changed)
+    // The name of the tune waiting behind this one, empty when none is ready.
+    Q_PROPERTY(QString nextTitle READ nextTitle NOTIFY changed)
     // Which tune of this flow it is, from 1.
     Q_PROPERTY(int number READ number NOTIFY changed)
     Q_PROPERTY(bool composing READ composing NOTIFY changed)
@@ -59,6 +63,8 @@ public:
     int bpm() const { return m_current.bpm; }
     QString key() const { return m_current.key; }
     QString title() const { return m_current.title; }
+    QString songLyrics() const { return m_current.lyrics; }
+    QString nextTitle() const { return m_queue.isEmpty() ? QString() : m_queue.first().title; }
     int number() const { return m_number; }
     bool composing() const { return m_composing; }
     bool lyrics() const { return m_lyrics; }
@@ -80,6 +86,8 @@ public:
     // after tune can't, the flow stops rather than have the model make more
     // that nobody hears.
     Q_INVOKABLE void playbackFailed(const QString &why);
+    // Picks up a saved tune from the library and plays it in its genre's flow.
+    Q_INVOKABLE void playPath(const QString &path);
 
     // A tune's length. Longer tunes mean fewer breaks in the music and less
     // of the model's time; this is as long as it stays good.
@@ -111,9 +119,11 @@ public:
     // when none comes back, cut to a title's length.
     static QString hookOf(const QString &lyrics);
     // An MP3 with its ID3 tag, if it had one, swapped for one naming it.
-    static QByteArray titled(const QByteArray &mp3, const QString &title);
+    static QByteArray titled(const QByteArray &mp3, const QString &title, const QString &lyrics = {});
     // The name in an MP3's ID3 tag, empty when it has none.
     static QString titleOf(const QString &path);
+    // Unsynced lyrics in an MP3's ID3 tag, empty when it has none.
+    static QString lyricsOf(const QString &path);
     static int bpmOf(const QString &fileName);
     static QString keyOf(const QString &fileName);
 
@@ -127,6 +137,7 @@ private:
         int bpm = 0;
         QString key;
         QString title;
+        QString lyrics;
         // Made by this flow, rather than found in the genre's folder.
         bool made = false;
     };

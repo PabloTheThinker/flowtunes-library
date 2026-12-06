@@ -60,6 +60,12 @@ ApplicationWindow {
     // Memory changes hands with nothing to say so: looked at again whenever
     // the window is.
     onActiveChanged: if (active) models.checkMemory()
+    // Home shows genres or the flow; library lists every saved MP3.
+    property string section: "home"
+    // A search field has focus, so letter and media shortcuts stay out of the way.
+    property bool searching: false
+    // The words beside the tune, the way Spotify keeps them on the song.
+    property bool lyricsOpen: false
     // The genres are on show: nothing plays yet, or another genre is being picked.
     property bool picking: true
     readonly property bool choosing: picking || flow.genre === ""
@@ -169,7 +175,7 @@ ApplicationWindow {
     Shortcut { sequence: "Q"; onActivated: win.close() }
     Shortcut {
         sequence: "Space"
-        enabled: win.usable
+        enabled: win.usable && !win.searching
         onActivated: {
             if (win.choosing)
                 win.pick(win.chosen)
@@ -189,8 +195,20 @@ ApplicationWindow {
     Shortcut { sequence: "Right"; enabled: win.choosing; onActivated: win.move(win.rightToLeft ? -1 : 1) }
     Shortcut { sequence: "Up"; enabled: win.choosing; onActivated: win.move(-tiles.columns) }
     Shortcut { sequence: "Down"; enabled: win.choosing; onActivated: win.move(tiles.columns) }
-    Shortcut { sequence: "N"; enabled: !win.choosing; onActivated: win.flow.next() }
-    Shortcut { sequence: "G"; enabled: !win.choosing; onActivated: win.picking = true }
+    Shortcut { sequence: "N"; enabled: !win.choosing && !win.searching; onActivated: win.flow.next() }
+    Shortcut {
+        sequence: "K"
+        enabled: !win.searching && win.flow.track.toString() !== ""
+        onActivated: win.lyricsOpen = !win.lyricsOpen
+    }
+    Shortcut {
+        sequence: "G"
+        enabled: win.usable && !win.searching
+        onActivated: {
+            win.section = "home"
+            win.picking = true
+        }
+    }
     Shortcut { sequence: "L"; enabled: !win.choosing && win.models.vocals; onActivated: win.flow.lyrics = !win.flow.lyrics }
     // The lyrics are sung in the language the desktop speaks.
     Binding { target: win.flow; property: "language"; value: translator.language }
@@ -247,7 +265,8 @@ ApplicationWindow {
         property string glyph
         property string key
         property bool main: false
-        readonly property color ink: main ? theme.accentForeground : hovered ? theme.accent : theme.foreground
+        property bool lit: false
+        readonly property color ink: main ? theme.accentForeground : (hovered || lit) ? theme.accent : theme.foreground
         implicitWidth: main ? 56 : 44
         implicitHeight: implicitWidth
         padding: 0
@@ -265,16 +284,43 @@ ApplicationWindow {
         }
         Accessible.name: text
         ToolTip.visible: hovered
-        ToolTip.text: text + "  " + key
+        ToolTip.text: key === "" ? text : text + "  " + key
         ToolTip.delay: 300
     }
 
     // Right-to-left languages mirror the window; the Translator sets the
     // application's layout direction.
-    Item {
+    RowLayout {
         anchors.fill: parent
+        spacing: 0
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
+
+        Sidebar {
+            Layout.fillHeight: true
+            Layout.preferredWidth: 232
+            visible: win.usable
+            section: win.section
+            nowPlaying: win.flow.genre !== "" ? (win.genreNames[win.flow.genre] || win.flow.genre) : ""
+            onOpenNowPlaying: {
+                win.section = "home"
+                win.picking = false
+            }
+            onNavigate: section => {
+                win.section = section
+                if (section === "home" && win.flow.genre !== "" && !win.picking)
+                    win.picking = false
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 0
+
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
 
         // An aurora plays over the whole window, under everything else: at
         // full strength while the music plays, softer the rest of the time.
@@ -471,9 +517,15 @@ ApplicationWindow {
         }
 
         // The genres to pick from.
+        LibraryView {
+            win: win
+            anchors.fill: parent
+            visible: win.usable && win.section === "library"
+        }
+
         ColumnLayout {
             objectName: "picker"
-            visible: win.usable && win.choosing
+            visible: win.usable && win.section === "home" && win.choosing
             anchors.centerIn: parent
             spacing: 10
 
@@ -492,8 +544,9 @@ ApplicationWindow {
             }
             GridLayout {
                 id: tiles
+                readonly property int pane: Math.max(280, win.width - 232)
                 Layout.alignment: Qt.AlignHCenter
-                columns: win.width < 900 ? 3 : 4
+                columns: pane < 860 ? 3 : 4
                 columnSpacing: 12
                 rowSpacing: 12
 
@@ -506,7 +559,7 @@ ApplicationWindow {
                         readonly property bool current: win.chosen === index
                         readonly property bool flowing: win.flow.genre === modelData
                         objectName: "genre-" + modelData
-                        Layout.preferredWidth: 196
+                        Layout.preferredWidth: Math.min(196, Math.floor((tiles.pane - 48 - (tiles.columns - 1) * 12) / tiles.columns))
                         Layout.preferredHeight: 84
                         radius: theme.radius
                         // Dark enough to read on, clear enough for the aurora to show through.
@@ -546,7 +599,7 @@ ApplicationWindow {
         // things to do with it.
         ColumnLayout {
             objectName: "playing"
-            visible: win.usable && !win.choosing
+            visible: win.usable && win.section === "home" && !win.choosing
             anchors.fill: parent
             anchors.margins: 48
             spacing: 6
@@ -556,8 +609,10 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
                 elide: Text.ElideRight
-                font.pixelSize: 44
-                font.weight: Font.Bold
+                font.pixelSize: win.flow.track.toString() === "" ? 40 : 14
+                font.weight: win.flow.track.toString() === "" ? Font.Bold : Font.Medium
+                font.capitalization: win.flow.track.toString() === "" ? Font.MixedCase : Font.AllUppercase
+                color: win.flow.track.toString() === "" ? theme.foreground : win.muted
                 text: win.genreNames[win.flow.genre] || ""
             }
             // Sung, or only played: what the tunes made from here on are.
@@ -620,8 +675,9 @@ ApplicationWindow {
                 // A name from a file is shown as it's written, and as much of it as fits.
                 textFormat: Text.PlainText
                 elide: Text.ElideMiddle
-                font.pixelSize: 15
-                color: win.muted
+                font.pixelSize: win.flow.track.toString() === "" ? 15 : 26
+                font.weight: win.flow.track.toString() === "" ? Font.Normal : Font.DemiBold
+                color: win.flow.track.toString() === "" ? win.muted : theme.foreground
                 // What's known of the tune: its name, its tempo and its key.
                 text: {
                     if (win.flow.track.toString() === "")
@@ -635,21 +691,79 @@ ApplicationWindow {
                 }
             }
 
-            Wave {
-                id: wave
-                objectName: "wave"
+            Label {
+                objectName: "lyricLine"
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                elide: Text.ElideNone
+                font.pixelSize: 16
+                color: theme.accent
+                visible: !win.lyricsOpen && lyricsPane.currentLine !== ""
+                text: lyricsPane.currentLine
+            }
+
+            ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.maximumHeight: 300
-                Layout.alignment: Qt.AlignVCenter
-                Layout.topMargin: 12
-                Layout.bottomMargin: 12
-                wave: win.flow.wave
-                forming: win.waiting && !win.choosing
-                progress: win.player && win.player.duration > 0 ? win.player.position / win.player.duration : 0
-                played: theme.accent
-                unplayed: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.4)
-                onSeek: fraction => { if (win.player) win.player.seek(fraction) }
+                Layout.topMargin: 8
+                spacing: 16
+
+                Wave {
+                    id: wave
+                    objectName: "wave"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: !win.lyricsOpen
+                    Layout.preferredHeight: win.lyricsOpen ? 88 : -1
+                    Layout.maximumHeight: win.lyricsOpen ? 88 : 300
+                    Layout.alignment: Qt.AlignVCenter
+                    wave: win.flow.wave
+                    forming: win.waiting && !win.choosing
+                    progress: win.player && win.player.duration > 0 ? win.player.position / win.player.duration : 0
+                    played: theme.accent
+                    unplayed: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.4)
+                    onSeek: fraction => { if (win.player) win.player.seek(fraction) }
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.maximumWidth: 720
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: win.lyricsOpen
+
+                    LyricsView {
+                        id: lyricsPane
+                        objectName: "lyricsPane"
+                        anchors.fill: parent
+                        visible: win.flow.songLyrics !== ""
+                        lyrics: win.flow.songLyrics
+                        position: win.player ? win.player.position : 0
+                        duration: win.player ? win.player.duration : 0
+                        onSeek: fraction => { if (win.player) win.player.seek(fraction) }
+                    }
+                    Label {
+                        anchors.centerIn: parent
+                        width: parent.width - 16
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 15
+                        color: win.muted
+                        visible: win.flow.songLyrics === "" && win.flow.track.toString() !== ""
+                        text: win.flow.track.toString().includes("-instrumental")
+                              ? qsTr("This tune is instrumental.")
+                              : qsTr("No lyrics were saved with this tune.")
+                    }
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                font.pixelSize: 13
+                color: win.muted
+                visible: win.flow.nextTitle !== ""
+                text: qsTr("Up next: %1").arg(win.flow.nextTitle)
             }
 
             Label {
@@ -699,47 +813,6 @@ ApplicationWindow {
                 value: win.loaded(win.now)
             }
 
-            RowLayout {
-                Layout.alignment: Qt.AlignHCenter
-                Layout.topMargin: 14
-                spacing: 20
-                // Play, then next: a tune runs left to right in every language.
-                LayoutMirroring.enabled: false
-
-                IconButton {
-                    objectName: "genres"
-                    glyph: "genres"
-                    key: "G"
-                    text: qsTr("Genres")
-                    onClicked: win.picking = true
-                }
-                IconButton {
-                    objectName: "playPause"
-                    main: true
-                    glyph: win.paused ? "play" : "pause"
-                    key: "Space"
-                    visible: win.flow.error === "" && !win.blocked
-                    enabled: !win.waiting
-                    text: win.paused ? qsTr("Play") : qsTr("Pause")
-                    onClicked: win.paused = !win.paused
-                }
-                FlowButton {
-                    objectName: "retry"
-                    highlighted: true
-                    visible: win.flow.error !== "" || win.blocked
-                    text: !win.blocked || win.models.blockers.length === 0 ? qsTr("Try again")
-                        : qsTr("Stop %1 and play").arg(win.models.blockers.join(", "))
-                    onClicked: win.again()
-                }
-                IconButton {
-                    objectName: "next"
-                    glyph: "next"
-                    key: "N"
-                    enabled: !win.waiting && win.flow.error === ""
-                    text: qsTr("Next")
-                    onClicked: win.flow.next()
-                }
-            }
         }
 
         // The music model, and what it's doing: opens its sheet.
@@ -788,6 +861,14 @@ ApplicationWindow {
             ToolTip.text: qsTr("Show the music model") + "  M"
             ToolTip.delay: 300
         }
+            }
+
+            PlayerBar {
+                win: win
+                Layout.fillWidth: true
+                visible: win.usable && win.flow.genre !== ""
+            }
+        }
     }
 
     Popup {
@@ -818,6 +899,7 @@ ApplicationWindow {
                     { keys: "N", action: qsTr("Skip to the next tune"), shown: true },
                     { keys: "G", action: qsTr("Pick another genre"), shown: true },
                     { keys: "L", action: qsTr("Turn the lyrics on or off"), shown: win.models.vocals },
+                    { keys: "K", action: qsTr("Show or hide the lyrics"), shown: true },
                     { keys: "M", action: qsTr("Show the music model"), shown: true },
                     { keys: "?", action: qsTr("Show or hide the shortcuts"), shown: true },
                     { keys: "Q", action: qsTr("Quit"), shown: true }

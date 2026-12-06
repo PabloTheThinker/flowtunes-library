@@ -3,6 +3,7 @@
 #include <QObject>
 
 #include "flow.h"
+#include "library.h"
 #include "models.h"
 #include "mpris.h"
 
@@ -13,6 +14,7 @@ class Backend : public QObject {
     Q_PROPERTY(Models *models READ models CONSTANT)
     Q_PROPERTY(Flow *flow READ flow CONSTANT)
     Q_PROPERTY(Mpris *mpris READ mpris CONSTANT)
+    Q_PROPERTY(Library *library READ library CONSTANT)
     // The genre `flowtunes <genre>` asked to play from the start.
     Q_PROPERTY(QString initialGenre MEMBER m_initialGenre CONSTANT)
 
@@ -31,11 +33,13 @@ public:
     Models *models() { return &m_models; }
     Flow *flow() { return &m_flow; }
     Mpris *mpris() { return &m_mpris; }
+    Library *library() { return &m_library; }
     void setInitialGenre(const QString &genre) { m_initialGenre = genre; }
 
 private:
     Models m_models;
     Flow m_flow;
+    Library m_library{&m_flow};
     Mpris m_mpris;
     QString m_initialGenre;
 };

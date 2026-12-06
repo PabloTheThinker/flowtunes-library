@@ -218,14 +218,23 @@ QByteArray syncsafe(quint32 size) {
 
 } // namespace
 
-QByteArray Flow::titled(const QByteArray &mp3, const QString &title) {
+QByteArray Flow::titled(const QByteArray &mp3, const QString &title, const QString &lyrics) {
     qsizetype sound = 0;
     if (mp3.startsWith("ID3") && mp3.size() >= 10)
         sound = 10 + syncsafe(mp3.constData() + 6) + (mp3[5] & 0x10 ? 10 : 0);
     // ID3v2.4, with the name as UTF-8.
     const QByteArray text = '\x03' + title.toUtf8();
-    const QByteArray frame = "TIT2" + syncsafe(text.size()) + QByteArray(2, 0) + text;
-    return "ID3" + QByteArray("\x04\x00\x00", 3) + syncsafe(frame.size()) + frame + mp3.mid(sound);
+    QByteArray frames = "TIT2" + syncsafe(text.size()) + QByteArray(2, 0) + text;
+    if (!lyrics.trimmed().isEmpty()) {
+        // USLT: UTF-8, a language, an empty description, then the words.
+        QByteArray body;
+        body.append('\x03');
+        body.append("eng");
+        body.append('\0');
+        body.append(lyrics.toUtf8());
+        frames += "USLT" + syncsafe(body.size()) + QByteArray(2, 0) + body;
+    }
+    return "ID3" + QByteArray("\x04\x00\x00", 3) + syncsafe(frames.size()) + frames + mp3.mid(sound);
 }
 
 QString Flow::titleOf(const QString &path) {
@@ -274,6 +283,43 @@ QString Flow::titleOf(const QString &path) {
     return {};
 }
 
+QString Flow::lyricsOf(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    const QByteArray head = file.read(10);
+    if (head.size() < 10 || !head.startsWith("ID3") || head[3] < 3)
+        return {};
+    const bool four = head[3] >= 4;
+    QByteArray tag = file.read(qMin<quint32>(syncsafe(head.constData() + 6), 1 << 20));
+    const auto restore = [](QByteArray bytes) { return bytes.replace(QByteArray("\xff\x00", 2), "\xff"); };
+    if (!four && head[5] & 0x80)
+        tag = restore(tag);
+    qsizetype at = 0;
+    if (head[5] & 0x40 && tag.size() >= 4)
+        at = four ? syncsafe(tag.constData()) : 4 + qFromBigEndian<quint32>(tag.constData());
+    while (at >= 0 && at + 10 <= tag.size() && tag[at] != 0) {
+        const char *size = tag.constData() + at + 4;
+        const qsizetype length = four ? syncsafe(size) : qFromBigEndian<quint32>(size);
+        QByteArray body = tag.mid(at + 10, length);
+        const char format = tag[at + 9];
+        if (four && (format & 0x02 || head[5] & 0x80))
+            body = restore(body);
+        if (four && format & 0x01)
+            body.remove(0, 4);
+        if (tag.mid(at, 4) == "USLT" && body.size() > 5) {
+            const QByteArray rest = body.mid(4);
+            const qsizetype end = rest.indexOf('\0');
+            const QByteArray words = end < 0 ? rest : rest.mid(end + 1);
+            if (body[0] == 0)
+                return QString::fromLatin1(words).trimmed();
+            return QString::fromUtf8(words).trimmed();
+        }
+        at += 10 + length;
+    }
+    return {};
+}
+
 bool Flow::sungOf(const QString &fileName) {
     static const QRegularExpression played("-instrumental(?:_\\d+)?\\.mp3$");
     return !played.match(fileName).hasMatch();
@@ -291,6 +337,55 @@ void Flow::retry() {
         advance();
     else
         pump(true);
+}
+
+void Flow::playPath(const QString &path) {
+    if (!QFile::exists(path))
+        return;
+    QString genreId;
+    const QString abs = QFileInfo(path).absoluteFilePath();
+    for (const QString &id : Genres::ids()) {
+        if (abs.startsWith(QFileInfo(folder(id)).absoluteFilePath()))
+            genreId = id;
+    }
+    if (genreId.isEmpty())
+        return;
+    if (genreId != m_genre) {
+        if (!m_genre.isEmpty())
+            reset();
+        m_genre = genreId;
+        QSettings().setValue("genre", genreId);
+        gather();
+    } else if (m_genre.isEmpty()) {
+        m_genre = genreId;
+        QSettings().setValue("genre", genreId);
+        gather();
+    }
+    m_library.removeAll(abs);
+    m_queue.clear();
+    if (!m_job.isEmpty())
+        cancelJob(m_job);
+    m_job.clear();
+    m_poll.stop();
+    m_composing = false;
+    m_error.clear();
+    m_failures = 0;
+    m_unplayed = 0;
+    m_current = {};
+    m_filling = true;
+    Track track;
+    track.path = abs;
+    const QString name = QFileInfo(abs).fileName();
+    track.bpm = bpmOf(name);
+    track.key = keyOf(name);
+    track.title = titleOf(abs);
+    track.lyrics = lyricsOf(abs);
+    if (track.title.isEmpty()) {
+        QRandomGenerator named(quint32(qHash(name, 0)));
+        track.title = Genres::title(m_genre, named);
+    }
+    shape(track);
+    emit changed();
 }
 
 void Flow::playbackFailed(const QString &why) {
@@ -331,6 +426,7 @@ void Flow::pump(bool again) {
         track.key = keyOf(name);
         // One without a name of its own is named for its file, the same every time.
         track.title = titleOf(track.path);
+        track.lyrics = lyricsOf(track.path);
         if (track.title.isEmpty()) {
             QRandomGenerator named(quint32(qHash(name, 0)));
             track.title = Genres::title(m_genre, named);
@@ -373,7 +469,12 @@ void Flow::compose() {
     // its tempo and key, and its notes, which go back to be rendered as they are.
     // Left without lyrics it writes its own, in the language asked for.
     const bool sung = effectiveLyrics();
-    submit("/lm", {{"caption", Genres::caption(m_genre, *QRandomGenerator::global(), sung)},
+    // The caption is what the model writes the words from. Ask it to write the
+    // whole song, not a couple of lines, so the lyrics show every verse.
+    QString caption = Genres::caption(m_genre, *QRandomGenerator::global(), sung);
+    if (sung)
+        caption += ", with every verse and the chorus written out in full";
+    submit("/lm", {{"caption", caption},
                    {"lyrics", sung ? "" : "[Instrumental]"}, {"duration", trackSeconds},
                    {"vocal_language", m_language.isEmpty() ? QString("en") : m_language.section('-', 0, 0)}},
            [this, sung](const QByteArray &written) {
@@ -396,7 +497,8 @@ void Flow::compose() {
         track.made = true;
         track.bpm = song.value("bpm").toInt();
         track.key = song.value("keyscale").toString();
-        track.title = sung ? hookOf(song.value("lyrics").toString()) : QString();
+        track.lyrics = sung ? song.value("lyrics").toString() : QString();
+        track.title = sung ? hookOf(track.lyrics) : QString();
         if (track.title.isEmpty())
             track.title = Genres::title(m_genre, *QRandomGenerator::global());
         render(track, song, sung);
@@ -414,7 +516,7 @@ void Flow::render(Track track, const QJsonObject &body, bool sung) {
             fail(tr("The tune couldn't be made"));
             return;
         }
-        const QByteArray named = titled(sound, track.title);
+        const QByteArray named = titled(sound, track.title, track.lyrics);
         // Among the genre's tunes, under a name none of them has, and
         // whole or not at all.
         const QString tunes = folder(m_genre);

@@ -981,6 +981,10 @@ private slots:
         // Written as ID3v2.4 ahead of the sound, any name at all.
         QVERIFY(write(path, Flow::titled(m_tone, "Smoky Corner")));
         QCOMPARE(Flow::titleOf(path), QString("Smoky Corner"));
+        QCOMPARE(Flow::lyricsOf(path), QString());
+        QVERIFY(write(path, Flow::titled(m_tone, "Smoky Corner", "line one\n[Chorus]\nline two")));
+        QCOMPARE(Flow::titleOf(path), QString("Smoky Corner"));
+        QCOMPARE(Flow::lyricsOf(path), QString("line one\n[Chorus]\nline two"));
         QVERIFY(write(path, Flow::titled(m_tone, "夜のバス")));
         QCOMPARE(Flow::titleOf(path), QString("夜のバス"));
         // A tag already there gives way, so there's one, and the sound is as it was.
@@ -1238,7 +1242,8 @@ private slots:
         QCOMPARE(window->property("chosen").toInt(), 0);
         QTest::keyClick(window, Qt::Key_Right);
         QTest::keyClick(window, Qt::Key_Down);
-        QCOMPARE(window->property("chosen").toInt(), 5);
+        // 960px beside the sidebar is three columns, so down from the second tile is index 4.
+        QCOMPARE(window->property("chosen").toInt(), 4);
         QTest::keyClick(window, Qt::Key_Left);
         QTest::keyClick(window, Qt::Key_Up);
         QTest::keyClick(window, Qt::Key_Left);
@@ -1260,7 +1265,9 @@ private slots:
         QTRY_VERIFY(item(playing, "status")->property("text").toString().contains(" / "));
 
         // Space pauses and plays; the caption reads on the accent.
-        auto *playPause = item(playing, "playPause");
+        auto *playerBar = item(window->contentItem(), "playerBar");
+        QVERIFY(playerBar);
+        auto *playPause = item(playerBar, "playPause");
         QCOMPARE(playPause->property("text").toString(), QString("Pause"));
         QCOMPARE(playPause->property("ink").value<QColor>(), theme.accentForeground());
         QCOMPARE(playPause->property("glyph").toString(), QString("pause"));
